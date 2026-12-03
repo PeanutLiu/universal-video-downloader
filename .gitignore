@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.env
+.env.*
+cookies.txt
+*.mp4
+*.mkv
+*.webm
+*.mp3
+*.m4a
+*.part
+.DS_Store
+Thumbs.db
