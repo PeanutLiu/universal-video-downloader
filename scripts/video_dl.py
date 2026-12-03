@@ -2,8 +2,8 @@
 """Universal Video Downloader CLI.
 
 Cross-platform, zero-third-party-dependency Python wrapper around yt-dlp and
-official share-page parsers (Douyin SSR), with ffprobe verification and
-optional Google Drive archival + local source cleanup.
+official share-page parsers (Douyin SSR, Xiaohongshu native), with ffprobe
+verification and optional Google Drive archival + local source cleanup.
 All network requests go strictly to the target platform's official endpoints.
 """
 
@@ -21,6 +21,19 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+try:
+    from xiaohongshu import (
+        OfficialDomainError,
+        download_xiaohongshu_native,
+        extract_xhs_url,
+    )
+except ImportError:
+    from scripts.xiaohongshu import (  # type: ignore[no-redef]
+        OfficialDomainError,
+        download_xiaohongshu_native,
+        extract_xhs_url,
+    )
+
 IOS_UA = (
     "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) "
     "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1"
@@ -33,7 +46,16 @@ def default_output_dir() -> Path:
 
 
 def extract_first_url(text: str) -> str | None:
-    """Extract the first http(s) URL from raw share text or a plain URL."""
+    """Extract the first http(s) URL from raw share text or a plain URL.
+
+    For Xiaohongshu share texts, delegates to `extract_xhs_url` first so that
+    short links (`xhslink.com`), `explore`/`discovery/item`/`user/profile` URLs,
+    and `xsec_token`/`xsec_source` query parameters are extracted cleanly without
+    trailing Chinese copy or `@小红书App` suffixes.
+    """
+    xhs_url = extract_xhs_url(text)
+    if xhs_url:
+        return xhs_url
     m = re.search(r"https?://[^\s<>\"'\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+", text.strip())
     if not m:
         return None
@@ -130,7 +152,7 @@ def detect_platform(url: str) -> str:
         return "instagram"
     if "twitter.com" in u or "x.com" in u:
         return "twitter"
-    if "xiaohongshu.com" in u or "xhslink.com" in u:
+    if "xiaohongshu.com" in u or "xiaohongshu.cn" in u or "xhslink.com" in u:
         return "xiaohongshu"
     if "kuaishou.com" in u:
         return "kuaishou"
@@ -433,7 +455,7 @@ def upload_to_gdrive(
     return results
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Universal Video Downloader CLI")
     parser.add_argument("input_text", nargs="?", help="Video URL or raw share text containing a URL")
     parser.add_argument("--doctor", action="store_true", help="Check local tool dependencies")
@@ -454,11 +476,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--archive", action="store_true", help="Shortcut for --upload-gdrive --delete-source")
     parser.add_argument("--force-wechat-upload", action="store_true", help="Allow uploading/deleting WeChat Channels files too")
     parser.add_argument("--json", action="store_true", help="Emit JSON output")
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
-def main() -> int:
-    args = parse_args()
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
     if args.doctor:
         return run_doctor(as_json=args.json)
 
@@ -498,6 +520,31 @@ def main() -> int:
                 if not ytdlp_cmd:
                     raise
                 result = probe_ytdlp(ytdlp_cmd, url, args) if args.probe else download_ytdlp(ytdlp_cmd, url, args, args.output_dir)
+        elif platform == "xiaohongshu":
+            use_native = args.probe or not (args.audio or args.subs or args.format_id)
+            if use_native:
+                try:
+                    result = download_xiaohongshu_native(
+                        url,
+                        args.output_dir,
+                        sanitize_filename=sanitize_filename,
+                        ffprobe_verify=ffprobe_verify,
+                        proxy=args.proxy,
+                        cookies_from_browser=args.cookies_from_browser,
+                        probe_only=args.probe,
+                    )
+                except OfficialDomainError:
+                    raise
+                except Exception:
+                    ytdlp_cmd = find_ytdlp()
+                    if not ytdlp_cmd:
+                        raise
+                    result = probe_ytdlp(ytdlp_cmd, url, args) if args.probe else download_ytdlp(ytdlp_cmd, url, args, args.output_dir)
+            else:
+                ytdlp_cmd = find_ytdlp()
+                if not ytdlp_cmd:
+                    raise RuntimeError("未检测到 yt-dlp，请先运行: pip install -U yt-dlp")
+                result = download_ytdlp(ytdlp_cmd, url, args, args.output_dir)
         else:
             ytdlp_cmd = find_ytdlp()
             if not ytdlp_cmd:
@@ -523,10 +570,23 @@ def main() -> int:
             if args.probe:
                 print(f"Title   : {result.get('title')}")
                 print(f"Platform: {result.get('platform')}")
+                if result.get("type"):
+                    print(f"Type    : {result.get('type')}")
                 for fmt in result.get("formats", []):
-                    print(f"  - {fmt.get('format_id'):>12} | {fmt.get('ext'):>4} | {fmt.get('resolution')} | {fmt.get('vcodec')}/{fmt.get('acodec')}")
+                    fmt_id = str(fmt.get("format_id") or "")
+                    ext = str(fmt.get("ext") or "")
+                    print(f"  - {fmt_id:>16} | {ext:>4} | {fmt.get('resolution')} | {fmt.get('vcodec')}/{fmt.get('acodec')}")
             else:
-                print(f"✅ 下载完成: {result.get('filepath')}")
+                files_list = result.get("files") or []
+                if len(files_list) > 1:
+                    print(f"✅ 下载完成 ({len(files_list)} 个文件):")
+                    for fpath in files_list:
+                        print(f"   - {fpath}")
+                else:
+                    print(f"✅ 下载完成: {result.get('filepath')}")
+                if result.get("warnings"):
+                    for warn in result["warnings"]:
+                        print(f"   ⚠️  {warn}")
                 if result.get("verify"):
                     v = result["verify"]
                     print(f"   校验: size={v.get('size_bytes')} bytes, vcodec={v.get('vcodec')}, acodec={v.get('acodec')}, {v.get('width')}x{v.get('height')}")
