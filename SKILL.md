@@ -61,6 +61,18 @@ python scripts/video_dl.py --subs "<URL>"                   # 同时下载字幕
 python scripts/video_dl.py --playlist --items "1:5" "<URL>" # 播放列表/多P范围
 ```
 
+## 阶段 3：配合 `res-downloader` 的目录监控自动归档（微信视频号适用）
+
+当用户使用 `putyy/res-downloader` 等本地抓包工具下载微信视频号视频后，可启动目录监控脚本自动上传至 Google Drive 并清理本地源文件：
+
+```bash
+# 持续监控下载目录（写入稳定后自动上传 Google Drive 并删源文件）
+python scripts/watch_and_archive.py --watch-dir "~/Downloads/res-downloader"
+
+# 单次扫描归档（不常驻）
+python scripts/watch_and_archive.py --watch-dir "~/Downloads/res-downloader" --once
+```
+
 ## 安全与隐私约束
 
 - 仅下载用户明确提供且有权访问的公开或已授权内容，不破解 DRM 或绕过付费墙。
